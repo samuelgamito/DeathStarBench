@@ -29,6 +29,7 @@ type Server struct {
 
 	geoClient  geo.GeoClient
 	rateClient rate.RateClient
+	policy     ratePolicy
 	uuid       string
 
 	Tracer     opentracing.Tracer
@@ -46,6 +47,7 @@ func (s *Server) Run() error {
 	}
 
 	s.uuid = uuid.New().String()
+	s.policy = loadRatePolicy()
 
 	opts := []grpc.ServerOption{
 		grpc.KeepaliveParams(keepalive.ServerParameters{
@@ -127,6 +129,12 @@ func (s *Server) getGprcConn(name string) (*grpc.ClientConn, error) {
 
 // Nearby returns ids of nearby hotels ordered by ranking algo
 func (s *Server) Nearby(ctx context.Context, req *pb.NearbyRequest) (*pb.SearchResult, error) {
+	// One budget for Geo, Rate and backoff, capped by the caller's deadline.
+	if s.policy.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 3*s.policy.timeout)
+		defer cancel()
+	}
 	// find nearby hotels
 	log.Trace().Msg("in Search Nearby")
 
@@ -146,7 +154,7 @@ func (s *Server) Nearby(ctx context.Context, req *pb.NearbyRequest) (*pb.SearchR
 	}
 
 	// find rates for hotels
-	rates, err := s.rateClient.GetRates(ctx, &rate.Request{
+	rates, err := s.getRates(ctx, &rate.Request{
 		HotelIds: nearby.HotelIds,
 		InDate:   req.InDate,
 		OutDate:  req.OutDate,

@@ -67,6 +67,8 @@ services:
       - source: server_config
         target: /config.json
     environment:
+      - RATE_MAX_RETRIES=${RATE_MAX_RETRIES:-0}
+      - RATE_ATTEMPT_TIMEOUT=${RATE_ATTEMPT_TIMEOUT:-0}
       - TLS
       - GC
       - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
@@ -112,6 +114,7 @@ services:
       - GC
       - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
       - LOG_LEVEL
+      - RATE_FIRST_HOLD=${RATE_FIRST_HOLD:-0}
       - RATE_EXPERIMENTAL_SLOT=${RATE_EXPERIMENTAL_SLOT:-0}
     <<: *local-build
     image: hotelreservation-local/rate:dev

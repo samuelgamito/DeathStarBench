@@ -76,3 +76,10 @@ order from zero: admission adds one and release subtracts one. Arrival and
 canceled leave the count unchanged. Compare the running count after each event
 with occupancy; both should be zero or one. A canceled waiter never owns the
 slot. An admitted call holds it until the handler exits, including on error.
+
+
+### Retry pilot tools
+
+The versioned experiment scripts are in `experiments/`. Generated run logs, reports, and figures are written under the Git-ignored `experiment-results/` directory.
+
+Run a single-request comparison with `./experiments/run_retry_pilot.sh off` and `./experiments/run_retry_pilot.sh on`. Reconstruct the logs with `python3 experiments/reconstruct.py`, then generate publication figures with `uv run experiments/plot_results.py`. Python reports and figures are in English.

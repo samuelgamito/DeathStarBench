@@ -52,7 +52,11 @@ func (s *Server) Run() error {
 
 	s.uuid = uuid.New().String()
 	if os.Getenv("RATE_EXPERIMENTAL_SLOT") == "1" {
-		s.pilot = &executionSlot{record: logSlotEvent}
+		hold, _ := time.ParseDuration(os.Getenv("RATE_FIRST_HOLD"))
+		if hold < 0 || hold > 2*time.Second {
+			hold = 0
+		}
+		s.pilot = &executionSlot{record: logSlotEvent, firstHold: hold}
 	}
 
 	opts := []grpc.ServerOption{
