@@ -161,11 +161,149 @@ def breakdown(data):
          Patch(facecolor=GOLD,hatch="..",label="T2")])
 
 
+def load_batch(mode, name):
+    batches = [row for row in read("batch_summary.csv") if row["mode"] == mode]
+    if name:
+        batches = [row for row in batches if row["run_name"] == name]
+    if not batches:
+        raise SystemExit(f"No {mode.upper()} batch is available.")
+    batch = max(batches, key=lambda row: row["run_name"])
+    print(mode.upper(), batch["run_name"], f"({batch['requests']} requests)")
+
+    timeline = read("timeline.csv")
+    rows = [row for row in timeline
+            if row["run_name"].startswith(batch["run_name"] + "/") and row["selected"] == "1"]
+    rate = [row for row in rows if row["event"] in ("arrival", "admission", "release", "canceled")]
+    if not rate:
+        raise SystemExit(f"No Rate events found in {batch['run_name']}.")
+    origin = min(int(row["time_ns"]) for row in rate)
+    for row in rows:
+        row["t"] = (int(row["time_ns"]) - origin) / 1e6
+    rate.sort(key=lambda row: int(row["time_ns"]))
+    return batch, rows, rate
+
+
+def batch_timeline(data):
+    total_rows = sum(len([row for row in rows if row["event"] == "arrival"]) for _, rows, _ in data)
+    height = max(5.0, 0.22 * total_rows + 1.8)
+    fig, (ax,) = canvas("Concurrent Rate attempts in 20-request batches", height)
+    labels = []
+    for batch_index, (batch, rows, _) in enumerate(data):
+        arrivals = sorted((row for row in rows if row["event"] == "arrival"), key=lambda row: int(row["time_ns"]))
+        grouped = {}
+        for row in rows:
+            if row["attempt_id"]:
+                grouped.setdefault(row["attempt_id"], []).append(row)
+        for arrival in arrivals:
+            attempt_rows = grouped.get(arrival["attempt_id"], [])
+            events = {row["event"]: row for row in attempt_rows}
+            y = len(labels)
+            short_id = arrival["request_id"][-4:]
+            label = f"{batch['mode'].upper()} · {short_id} · T{arrival['attempt']}"
+            labels.append(label)
+            arrival_time = arrival["t"]
+            end_row = events.get("release", events.get("canceled"))
+            if not end_row:
+                continue
+            end_time = end_row["t"]
+            admission = events.get("admission")
+            if admission is None:
+                ax.barh(y, max(0, end_time-arrival_time), left=arrival_time, height=.62,
+                        color=GOLD, hatch="...", edgecolor=INK, lw=.25)
+                if end_row["event"] == "canceled":
+                    ax.plot(end_time, y, marker="x", color=RED, ms=5, mew=1.4)
+                continue
+            start_time = admission["t"]
+            if start_time > arrival_time:
+                ax.barh(y, start_time-arrival_time, left=arrival_time, height=.62,
+                        color=GOLD, hatch="...", edgecolor=INK, lw=.25)
+            search_return = next((row for row in attempt_rows if row["event"] == "return"), None)
+            timeout = search_return is not None and search_return["status"] == "DeadlineExceeded"
+            cut = min(end_time, max(start_time, search_return["t"])) if timeout else end_time
+            ax.barh(y, max(0, cut-start_time), left=start_time, height=.62, color=BLUE)
+            if end_time > cut:
+                ax.barh(y, end_time-cut, left=cut, height=.62, color=RED, hatch="///", edgecolor="white", lw=0)
+    xmax = max(row["t"] for _, _, rate in data for row in rate) * 1.03
+    ax.set(yticks=range(len(labels)), yticklabels=labels, xlim=(0, xmax),
+           xlabel="Time from the first Rate arrival in each batch (ms)", ylim=(-1, len(labels)))
+    ax.tick_params(axis="y", labelsize=6)
+    save(fig, "fig01_attempt_timeline", [Patch(facecolor=BLUE, label="Holding the slot"),
+         Patch(facecolor=RED, hatch="///", edgecolor="white", label="Holding after Search timeout"),
+         Patch(facecolor=GOLD, hatch="...", label="Waiting for admission"),
+         plt.Line2D([], [], marker="x", color=RED, linestyle="None", label="Canceled while waiting")])
+
+
+def batch_steps(data, validation):
+    title = "Batch slot occupancy: direct samples and event replay" if validation else "Concurrent demand and slot occupancy across the batch"
+    fig, axes = canvas(title, 4.2, 2)
+    for ax, (batch, rows, rate) in zip(axes, data):
+        x = [row["t"] for row in rate]
+        def values(field):
+            return [int(row[field]) for row in rate]
+        mode = batch["mode"].upper()
+        if validation:
+            direct, reconstructed = values("occupancy"), values("reconstructed")
+            mismatch = sum(a != b for a, b in zip(direct, reconstructed))
+            ax.step(x, direct, where="post", color=BLUE, lw=2.6, marker="o", ms=2.5, label="Direct slot sample")
+            ax.step(x, reconstructed, where="post", color=INK, lw=1.2, ls="--", label="Replayed transitions")
+            ax.text(.98, .84, f"{len(direct)-mismatch}/{len(direct)} events agree", transform=ax.transAxes, ha="right")
+            ax.set(yticks=[0, 1], ylim=(-.15, 1.2))
+        else:
+            for field, color, style, width, label in [
+                ("present", BLUE, "-", 2.5, "Present N(t)"),
+                ("reconstructed", INK, "--", 1.3, "Holding slot O(t)"),
+                ("waiting", RED, ":", 1.6, "Waiting Q(t)")]:
+                ax.step(x, values(field), where="post", color=color, ls=style, lw=width, label=label)
+            ax.set(yticks=range(0, int(batch["peak_present"])+2), ylim=(-.4, int(batch["peak_present"])+1.2))
+        ax.set_ylabel(mode, rotation=0, labelpad=20, va="center", weight="bold")
+        ax.set_xlim(0, max(x) * 1.02)
+    axes[-1].set_xlabel("Time from the first Rate arrival in each batch (ms)")
+    save(fig, "fig02_occupancy_validation" if validation else "fig03_concurrent_demand",
+         axes[0].get_legend_handles_labels()[0])
+
+
+def batch_breakdown(data):
+    fig, (ax,) = canvas("Slot time accumulated by attempt number", 2.8)
+    rows = read("attempts.csv")
+    colors = [BLUE, GOLD]
+    for y, (batch, _, _) in zip([1, 0], data):
+        prefix = batch["run_name"] + "/"
+        selected = [row for row in rows if row["run_name"].startswith(prefix)]
+        totals = []
+        for attempt_no in ("1", "2"):
+            totals.append(sum(float(row["occupancy_ms"]) for row in selected if row["attempt"] == attempt_no))
+        left = 0
+        for i, value in enumerate(totals):
+            ax.barh(y, value, left=left, height=.48, color=colors[i])
+            if value > 30:
+                ax.text(left+value/2, y, f"T{i+1} {value:.1f}", color="white" if i == 0 else INK,
+                        ha="center", va="center", fontsize=8)
+            left += value
+        ax.text(left+max(totals+[1])*.015, y, f"{left:.1f} ms", va="center", weight="bold")
+    ax.set(xlim=(0, max(float(batch["total_slot_occupancy_ms"]) for batch, _, _ in data)*1.2),
+           ylim=(-.8, 1.5), yticks=[1, 0], yticklabels=[data[0][0]["mode"].upper(), data[1][0]["mode"].upper()],
+           xlabel="Sum of slot occupancy across requests (ms)")
+    save(fig, "fig04_occupancy_breakdown", [Patch(color=BLUE, label="First attempts"), Patch(color=GOLD, label="Retries")])
+
+
+def plot_batches(args):
+    data = [load_batch("off", args.off), load_batch("on", args.on)]
+    OUT.mkdir(exist_ok=True)
+    batch_timeline(data)
+    batch_steps(data, True)
+    batch_steps(data, False)
+    batch_breakdown(data)
+
+
 if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for mode in ("off","on"):
         parser.add_argument("--"+mode,help="Run folder name (default: latest)")
     args = parser.parse_args()
+    batch_rows = read("batch_summary.csv")
+    if batch_rows:
+        plot_batches(args)
+        raise SystemExit(0)
     data = [load("off",args.off),load("on",args.on)]
     OUT.mkdir(exist_ok=True)
     limit = max(rate[-1]["t"] for rate,_ in data)*1.07

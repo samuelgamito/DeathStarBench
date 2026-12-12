@@ -82,7 +82,7 @@ slot. An admitted call holds it until the handler exits, including on error.
 
 The versioned experiment scripts are in `experiments/`. Generated run logs, reports, and figures are written under the Git-ignored `experiment-results/` directory.
 
-Run a single-request comparison with `./experiments/run_retry_pilot.sh off` and `./experiments/run_retry_pilot.sh on`. Reconstruct the logs with `python3 experiments/reconstruct.py`, then generate publication figures with `uv run experiments/plot_results.py`. Python reports and figures are in English.
+Run 20 concurrent requests with `./experiments/run_retry_pilot.sh off` or `./experiments/run_retry_pilot.sh on`. Each request gets a unique X-Request-ID. Reconstruct all requests with `python3 experiments/reconstruct.py`. The raw shared service timeline is saved once, and each request folder links to it for global occupancy reconstruction. Generate publication figures with `uv run experiments/plot_results.py`. Python reports and figures are in English.
 
 ### Retry pilot figures
 
@@ -93,11 +93,11 @@ python3 experiments/reconstruct.py
 uv run experiments/plot_results.py
 ```
 
-The current figures use one OFF run and one ON run. The first attempt has a synthetic 700 ms hold and a 500 ms Search timeout. These observations illustrate the mechanism and are not a statistical estimate.
+Each pilot invocation sends 20 concurrent HTTP requests, each with its own X-Request-ID. The reconstruction reports each request separately while rebuilding the shared Rate occupancy from the full service timeline. The first admitted attempt uses a synthetic 700 ms hold and a 500 ms Search timeout. These observations illustrate the mechanism and are not a statistical estimate.
 
 #### Figure 1 — Attempt timeline
 
-`fig01_attempt_timeline` shows each Rate attempt against time from the first Rate arrival. Blue marks admitted time before the Search timeout, red marks the synthetic period when the timed-out first attempt still holds the slot, and yellow marks time waiting for admission. In the current ON run, T2 waited 182.32 ms. Its wait overlapped T1's slot hold for 181.85 ms.
+`fig01_attempt_timeline` shows each Rate attempt against time from the first Rate arrival. Blue marks admitted time before the Search timeout, red marks the synthetic period when the timed-out first attempt still holds the slot, and yellow marks time waiting for admission. In the original single-request ON example, T2 waited 182.32 ms. Its wait overlapped T1's slot hold for 181.85 ms.
 
 #### Figure 2 — Slot occupancy validation
 
@@ -105,10 +105,10 @@ The current figures use one OFF run and one ON run. The first attempt has a synt
 
 #### Figure 3 — Concurrent demand and slot occupancy
 
-`fig03_concurrent_demand` plots present attempts N(t), occupied slots O(t), and waiting attempts Q(t), where N(t) = O(t) + Q(t). In the ON run, peak presence is 2, peak occupancy is 1, and peak waiting is 1. The shaded interval highlights the time T2 waits while T1 retains the slot. This distinguishes concurrent demand from occupied capacity.
+`fig03_concurrent_demand` plots present attempts N(t), occupied slots O(t), and waiting attempts Q(t), where N(t) = O(t) + Q(t). In the original single-request ON example, peak presence is 2, peak occupancy is 1, and peak waiting is 1. The shaded interval highlights the time T2 waits while T1 retains the slot. In a 20-request batch, use the reconstructed per-request rows alongside the full shared timeline to examine interactions between logical requests. This distinguishes concurrent demand from occupied capacity.
 
 #### Figure 4 — Cumulative slot time
 
 `fig04_occupancy_breakdown` decomposes accumulated slot time into T1 occupancy before the timeout, T1's synthetic residual occupancy after the timeout, and T2 occupancy. The current totals are 701.35 ms for OFF and 710.55 ms for ON. T2 adds 9.67 ms of slot occupancy in ON. Its 182.32 ms waiting time is excluded because it does not hold the slot while waiting.
 
-Across these two runs, application attempts at Rate rise from one to two, peak presence rises from one to two, and peak slot occupancy remains one. The synthetic delay influences the residual occupancy. Repeat runs under controlled conditions before drawing general conclusions from latency or occupancy differences.
+In the original single-request pair, application attempts at Rate rise from one to two, peak presence rises from one to two, and peak slot occupancy remains one. The synthetic delay influences the residual occupancy. Repeat runs under controlled conditions before drawing general conclusions from latency or occupancy differences.

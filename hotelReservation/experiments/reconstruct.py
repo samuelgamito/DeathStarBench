@@ -17,6 +17,16 @@ def timestamp_ns(value):
     return seconds * 1_000_000_000 + int(fraction.ljust(9, "0"))
 
 
+def run_name(folder):
+    if folder.parent.name == "requests":
+        return folder.parent.parent.name + "/" + folder.name
+    return folder.name
+
+
+def mode_name(folder):
+    return folder.parent.parent.name if folder.parent.name == "requests" else folder.parent.name
+
+
 def read_run(folder):
     path = folder / "services.log"
     if not path.exists():
@@ -27,7 +37,7 @@ def read_run(folder):
             continue
         fields = dict(re.findall(r"(\w+)=([^\s]+)", re.sub(r"\x1b\[[0-9;]*m", "", line)))
         row = {key: fields.get(key, "") for key in FIELDS}
-        row["run_name"] = folder.name
+        row["run_name"] = run_name(folder)
         row["time_ns"] = timestamp_ns(row["event_time"])
         rows.append(row)
     return sorted(rows, key=lambda item: item["time_ns"])
@@ -86,21 +96,23 @@ def analyze(folder):
             continue
         times = {row["event"]: row["time_ns"] for row in group}
         intervals[number] = times
-        start = times.get("admission", times["arrival"])
-        end = times.get("release", times.get("canceled", start))
+        admitted = "admission" in times
+        wait_end = times.get("admission", times.get("canceled", times["arrival"]))
+        occupied_ms = times["release"] - times["admission"] if admitted and "release" in times else 0
+        residual_ms = max(0, times["release"] - times["return"]) if admitted and "release" in times else 0
         attempts.append({
-            "run_name": folder.name, "request_id": request, "trace_id": group[0]["trace_id"],
+            "run_name": run_name(folder), "request_id": request, "trace_id": group[0]["trace_id"],
             "logical_id": group[0]["logical_id"], "attempt": number, "attempt_id": group[0]["attempt_id"],
             "call_id": rate[0]["call_id"], "search_status": search[-1]["status"],
             "rate_end": rate[-1]["event"], "rpc_ms": f"{(times['return']-times['dispatch'])/1e6:.6f}",
-            "wait_ms": f"{(start-times['arrival'])/1e6:.6f}", "occupancy_ms": f"{(end-start)/1e6:.6f}",
-            "after_timeout_ms": f"{max(0,end-times['return'])/1e6:.6f}" if search[-1]["status"] == "DeadlineExceeded" else "",
+            "wait_ms": f"{(wait_end-times['arrival'])/1e6:.6f}", "occupancy_ms": f"{occupied_ms/1e6:.6f}",
+            "after_timeout_ms": f"{residual_ms/1e6:.6f}" if search[-1]["status"] == "DeadlineExceeded" and admitted else "",
         })
     if waiting or active:
         issues.add("unmatched Rate transitions")
-    if folder.name.startswith("off-") and len(numbers) != 1:
+    if mode_name(folder).startswith("off-") and len(numbers) != 1:
         issues.add("OFF run should have one application attempt")
-    if folder.name.startswith("on-") and len(numbers) > 2:
+    if mode_name(folder).startswith("on-") and len(numbers) > 2:
         issues.add("ON run has more than two attempts")
 
     overlap = retry_gap = ""
@@ -113,8 +125,8 @@ def analyze(folder):
     rate_events = [row for row in selected if row["event"] in ("arrival", "admission", "release", "canceled")]
     occupancy_total = sum(float(item["occupancy_ms"]) for item in attempts)
     summary = {
-        "run_name": folder.name, "request_id": request, "trace_id": next(iter(traces), ""),
-        "http": (folder / "http.txt").read_text().strip(),
+        "run_name": run_name(folder), "request_id": request, "trace_id": next(iter(traces), ""),
+        "http": (folder / "http.txt").read_text().strip().replace(" em ", " in "),
         "attempts": len({row["attempt_id"] for row in rate_events if row["event"] == "arrival"}),
         "peak_present": max((row["present"] for row in rate_events), default=0),
         "peak_waiting": max((row["waiting"] for row in rate_events), default=0),
@@ -144,8 +156,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", nargs="?", type=Path, default=RUNS)
     args = parser.parse_args()
-    folders = sorted(folder for folder in args.source.iterdir()
-                     if folder.is_dir() and folder.name.startswith(("off-", "on-")))
+    folders = sorted(path.parent for path in args.source.rglob("request-id.txt")
+                     if path.parent.is_dir() and any(parent.name.startswith(("off-", "on-")) for parent in path.parents))
     OUT.mkdir(parents=True, exist_ok=True)
     summaries, attempts, timeline = [], [], []
     for folder in folders:
@@ -160,7 +172,38 @@ def main():
     write_csv(OUT / "summary.csv", summaries)
     write_csv(OUT / "attempts.csv", attempts)
     write_csv(OUT / "timeline.csv", timeline)
+    batches = []
+    for mode in ("off", "on"):
+        mode_runs = {}
+        for row in summaries:
+            run = row.get("run_name", "")
+            parent = run.split("/", 1)[0]
+            if parent.startswith(mode + "-"):
+                mode_runs.setdefault(parent, []).append(row)
+        for run, members in mode_runs.items():
+            request_ids = {row["request_id"] for row in members if row.get("request_id")}
+            run_attempts = [row for row in attempts if row["run_name"].startswith(run + "/")]
+            http_codes = [row.get("http", "").split()[1] for row in members if len(row.get("http", "").split()) > 1]
+            batches.append({
+                "mode": mode, "run_name": run, "requests": len(request_ids),
+                "http_2xx": sum(code.startswith("2") for code in http_codes),
+                "http_5xx": sum(code.startswith("5") for code in http_codes),
+                "application_attempts": sum(int(row.get("attempts", 0) or 0) for row in members),
+                "attempts_canceled_while_waiting": sum(row["rate_end"] == "canceled" for row in run_attempts),
+                "peak_present": max((int(row["peak_present"]) for row in members if row.get("peak_present") != ""), default=0),
+                "peak_waiting": max((int(row["peak_waiting"]) for row in members if row.get("peak_waiting") != ""), default=0),
+                "peak_occupancy": max((int(row["peak_occupancy"]) for row in members if row.get("peak_occupancy") != ""), default=0),
+                "total_slot_occupancy_ms": f"{sum(float(row['occupancy_ms']) for row in run_attempts):.6f}",
+                "request_checks": sum(row.get("check") == "consistent" for row in members),
+            })
+    write_csv(OUT / "batch_summary.csv", batches)
     lines = ["# Rate retry pilot", "", "Times are in milliseconds. The first attempt uses a synthetic hold."]
+    lines += ["", "## Batch summary", "", "| Mode | Requests | HTTP 2xx | HTTP 5xx | Rate attempts | Canceled waiters | Peak present | Peak waiting | Peak occupancy | Total slot occupancy (ms) | Request checks |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for row in batches:
+        lines.append("| " + " | ".join(str(row[key]) for key in ("mode","requests","http_2xx","http_5xx","application_attempts","attempts_canceled_while_waiting","peak_present","peak_waiting","peak_occupancy","total_slot_occupancy_ms","request_checks")) + " |")
+    lines += ["", "Peak presence and waiting are global batch counts reconstructed from the shared Rate timeline. Per-request rows below retain individual outcomes."]
+    
     columns = ["run_name", "http", "attempts", "peak_present", "peak_waiting", "peak_occupancy", "occupancy_ms", "overlap_ms", "check", "notes"]
     lines += ["", "| Run | HTTP | Attempts | Peak present | Peak waiting | Peak occupancy | Occupancy (ms) | Overlap (ms) | Check | Notes |",
               "|---|---|---:|---:|---:|---:|---:|---:|---|---|"]
