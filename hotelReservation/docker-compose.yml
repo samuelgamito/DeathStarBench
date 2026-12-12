@@ -1,5 +1,9 @@
 version: "3.8"
 
+x-local-build: &local-build
+  build: .
+  pull_policy: build
+
 services:
   consul:
     image: hashicorp/consul:latest
@@ -21,13 +25,13 @@ services:
     environment:
       - TLS
       - GC
-      - JAEGER_SAMPLE_RATIO
+      - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
       - LOG_LEVEL
-    build: .
-    image: deathstarbench/hotel-reservation:latest
+    <<: *local-build
+    image: hotelreservation-local/frontend:dev
     entrypoint: frontend
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5001:5000"
     depends_on:
       - consul
     restart: always
@@ -43,10 +47,10 @@ services:
     environment:
       - TLS
       - GC
-      - JAEGER_SAMPLE_RATIO
+      - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
       - LOG_LEVEL
-    build: .
-    image: deathstarbench/hotel-reservation:latest
+    <<: *local-build
+    image: hotelreservation-local/profile:dev
     entrypoint: profile
     depends_on:
       - mongodb-profile
@@ -65,10 +69,10 @@ services:
     environment:
       - TLS
       - GC
-      - JAEGER_SAMPLE_RATIO
+      - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
       - LOG_LEVEL
-    build: .
-    image: deathstarbench/hotel-reservation:latest
+    <<: *local-build
+    image: hotelreservation-local/search:dev
     entrypoint: search
     depends_on:
       - consul
@@ -85,10 +89,10 @@ services:
     environment:
       - TLS
       - GC
-      - JAEGER_SAMPLE_RATIO
+      - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
       - LOG_LEVEL
-    build: .
-    image: deathstarbench/hotel-reservation:latest
+    <<: *local-build
+    image: hotelreservation-local/geo:dev
     entrypoint: geo
     depends_on:
       - mongodb-geo
@@ -106,10 +110,11 @@ services:
     environment:
       - TLS
       - GC
-      - JAEGER_SAMPLE_RATIO
+      - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
       - LOG_LEVEL
-    build: .
-    image: deathstarbench/hotel-reservation:latest
+      - RATE_EXPERIMENTAL_SLOT=${RATE_EXPERIMENTAL_SLOT:-0}
+    <<: *local-build
+    image: hotelreservation-local/rate:dev
     entrypoint: rate
     depends_on:
       - mongodb-rate
@@ -125,11 +130,11 @@ services:
     environment:
       - TLS
       - GC
-      - JAEGER_SAMPLE_RATIO
+      - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
       - MEMC_TIMEOUT
       - LOG_LEVEL
-    build: .
-    image: hotel_reserv_review_single_node
+    <<: *local-build
+    image: hotelreservation-local/review:dev
     entrypoint: review
     container_name: 'hotel_reserv_review'
     depends_on:
@@ -142,11 +147,11 @@ services:
     environment:
       - TLS
       - GC
-      - JAEGER_SAMPLE_RATIO
+      - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
       - MEMC_TIMEOUT
       - LOG_LEVEL
-    build: .
-    image: hotel_reserv_attractions_single_node
+    <<: *local-build
+    image: hotelreservation-local/attractions:dev
     entrypoint: attractions
     container_name: 'hotel_reserv_attractions'
     depends_on:
@@ -161,10 +166,10 @@ services:
     environment:
       - TLS
       - GC
-      - JAEGER_SAMPLE_RATIO
+      - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
       - LOG_LEVEL
-    build: .
-    image: deathstarbench/hotel-reservation:latest
+    <<: *local-build
+    image: hotelreservation-local/recommendation:dev
     entrypoint: recommendation
     depends_on:
       - mongodb-recommendation
@@ -182,10 +187,10 @@ services:
     environment:
       - TLS
       - GC
-      - JAEGER_SAMPLE_RATIO
+      - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
       - LOG_LEVEL
-    build: .
-    image: deathstarbench/hotel-reservation:latest
+    <<: *local-build
+    image: hotelreservation-local/user:dev
     entrypoint: user
     depends_on:
       - mongodb-user
@@ -203,10 +208,10 @@ services:
     environment:
       - TLS
       - GC
-      - JAEGER_SAMPLE_RATIO
+      - JAEGER_SAMPLE_RATIO=${JAEGER_SAMPLE_RATIO:-1}
       - LOG_LEVEL
-    build: .
-    image: deathstarbench/hotel-reservation:latest
+    <<: *local-build
+    image: hotelreservation-local/reservation:dev
     entrypoint: reservation
     depends_on:
       - mongodb-reservation
@@ -219,13 +224,13 @@ services:
         condition: any
 
   jaeger:
-    image: jaegertracing/all-in-one:latest
+    image: jaegertracing/all-in-one:1.62.0
     ports:
       - "14269"
       - "5778:5778"
       - "14268:14268"
       - "14267"
-      - "16686:16686"
+      - "127.0.0.1:16686:16686"
       - "5775:5775/udp"
       - "6831:6831/udp"
       - "6832:6832/udp"

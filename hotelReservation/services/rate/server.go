@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -30,7 +31,8 @@ const name = "srv-rate"
 type Server struct {
 	pb.UnimplementedRateServer
 
-	uuid string
+	uuid  string
+	pilot *executionSlot
 
 	Tracer      opentracing.Tracer
 	Port        int
@@ -49,6 +51,9 @@ func (s *Server) Run() error {
 	}
 
 	s.uuid = uuid.New().String()
+	if os.Getenv("RATE_EXPERIMENTAL_SLOT") == "1" {
+		s.pilot = &executionSlot{record: logSlotEvent}
+	}
 
 	opts := []grpc.ServerOption{
 		grpc.KeepaliveParams(keepalive.ServerParameters{
@@ -91,6 +96,13 @@ func (s *Server) Shutdown() {
 
 // GetRates gets rates for hotels for specific date range.
 func (s *Server) GetRates(ctx context.Context, req *pb.Request) (*pb.Result, error) {
+	if s.pilot != nil {
+		return s.pilot.run(ctx, req, s.getRates)
+	}
+	return s.getRates(ctx, req)
+}
+
+func (s *Server) getRates(ctx context.Context, req *pb.Request) (*pb.Result, error) {
 	res := new(pb.Result)
 
 	ratePlans := make(RatePlans, 0)
